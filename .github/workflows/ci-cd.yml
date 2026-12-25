@@ -1,3 +1,4 @@
+
 name: DevOps Assignment CI/CD
 
 on:
@@ -8,12 +9,15 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -21,24 +25,27 @@ jobs:
         with:
           node-version: 22
 
+      # FRONTEND
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
 
-      - name: Build React frontend
+      - name: Build frontend
         working-directory: frontend
         env:
           VITE_GRAPHQL_URL: ${{ vars.VITE_GRAPHQL_URL }}
         run: npm run build
 
+      # BACKEND
       - name: Install backend dependencies
         working-directory: graphql-server
         run: npm ci
 
-      - name: Build GraphQL backend
+      - name: Build backend
         working-directory: graphql-server
         run: npm run build
 
+      # DEPLOYMENT ONLY ON PUSH TO MAIN
       - name: Configure AWS credentials
         if: github.event_name == 'push'
         uses: aws-actions/configure-aws-credentials@v4
@@ -47,7 +54,67 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-south-1
 
+      # FRONTEND DEPLOYMENT
       - name: Deploy frontend to S3
         if: github.event_name == 'push'
         run: |
-          aws s3 sync frontend/dist/ s3://${{ vars.S3_BUCKET }}/ --delete
+          aws s3 sync frontend/dist/ \
+            s3://${{ vars.S3_BUCKET }}/ \
+            --delete
+
+      # BACKEND DOCKER BUILD AND PUSH
+      - name: Login to Amazon ECR
+        if: github.event_name == 'push'
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push backend Docker image
+        if: github.event_name == 'push'
+        id: build-image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./graphql-server
+          push: true
+          tags: |
+            488571556793.dkr.ecr.ap-south-1.amazonaws.com/devops-graphql-server:${{ github.sha }}
+
+      # GET CURRENT ECS TASK DEFINITION
+      - name: Download current ECS task definition
+        if: github.event_name == 'push'
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition devops-graphql-task \
+            --region ap-south-1 \
+            --query taskDefinition \
+            --output json > task-definition.json
+
+          jq 'del(
+            .taskDefinitionArn,
+            .revision,
+            .status,
+            .requiresAttributes,
+            .compatibilities,
+            .registeredAt,
+            .registeredBy,
+            .deregisteredAt
+          )' task-definition.json > task-definition-clean.json
+
+      # UPDATE CONTAINER IMAGE
+      - name: Update ECS task definition image
+        if: github.event_name == 'push'
+        id: task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition-clean.json
+          container-name: graphql-server
+          image: 488571556793.dkr.ecr.ap-south-1.amazonaws.com/devops-graphql-server:${{ github.sha }}
+
+      # DEPLOY TO ECS
+      - name: Deploy backend to ECS Fargate
+        if: github.event_name == 'push'
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.task-def.outputs.task-definition }}
+          service: devops-graphql-service
+          cluster: devops-assignment-cluster
+          wait-for-service-stability: true
