@@ -1,0 +1,29 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build output
+dist/
+build/
+.next/
+
+# Logs
+*.log
+npm-debug.log*
+
+# AWS and local credentials
+.aws/
+*.pem
+*.key
+
+# Archives
+*.zip
+
+# OS/editor files
+.DS_Store
+.vscode/

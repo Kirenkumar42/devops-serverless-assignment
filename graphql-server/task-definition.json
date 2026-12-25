@@ -1,0 +1,67 @@
+
+{
+  "family": "devops-graphql-task",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::488571556793:role/devops-ecs-execution-role",
+  "taskRoleArn": "arn:aws:iam::488571556793:role/devops-ecs-task-role",
+  "runtimePlatform": {
+    "operatingSystemFamily": "LINUX",
+    "cpuArchitecture": "X86_64"
+  },
+  "containerDefinitions": [
+    {
+      "name": "graphql-server",
+      "image": "488571556793.dkr.ecr.ap-south-1.amazonaws.com/devops-graphql-server:v2",
+      "essential": true,
+      "cpu": 0,
+      "portMappings": [
+        {
+          "containerPort": 4000,
+          "hostPort": 4000,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        {
+          "name": "PORT",
+          "value": "4000"
+        },
+        {
+          "name": "DB_HOST",
+          "value": "devops-assignment-db.cluster-c702ek2mavdy.ap-south-1.rds.amazonaws.com"
+        },
+        {
+          "name": "DB_PORT",
+          "value": "5432"
+        },
+        {
+          "name": "DB_NAME",
+          "value": "devopsdb"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "DB_USER",
+          "valueFrom": "arn:aws:secretsmanager:ap-south-1:488571556793:secret:rds!cluster-50160f0a-0d76-487a-ab54-abdd6f4f8ee3-CHUznS:username::"
+        },
+        {
+          "name": "DB_PASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:ap-south-1:488571556793:secret:rds!cluster-50160f0a-0d76-487a-ab54-abdd6f4f8ee3-CHUznS:password::"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/devops-graphql-server",
+          "awslogs-region": "ap-south-1",
+          "awslogs-stream-prefix": "ecs"
+        }
+      }
+    }
+  ]
+}
