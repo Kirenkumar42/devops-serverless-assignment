@@ -1,4 +1,4 @@
-
+```yaml
 name: DevOps Assignment CI/CD
 
 on:
@@ -17,14 +17,17 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout source code
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
+      # 3. Install and build frontend
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
@@ -35,6 +38,7 @@ jobs:
           VITE_GRAPHQL_URL: ${{ vars.VITE_GRAPHQL_URL }}
         run: npm run build
 
+      # 4. Install and build backend
       - name: Install backend dependencies
         working-directory: graphql-server
         run: npm ci
@@ -43,6 +47,7 @@ jobs:
         working-directory: graphql-server
         run: npm run build
 
+      # 5. Configure AWS credentials
       - name: Configure AWS credentials
         if: github.event_name == 'push'
         uses: aws-actions/configure-aws-credentials@v4
@@ -51,6 +56,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-south-1
 
+      # 6. Deploy frontend to S3
       - name: Deploy frontend to S3
         if: github.event_name == 'push'
         run: |
@@ -58,10 +64,12 @@ jobs:
             s3://${{ vars.S3_BUCKET }}/ \
             --delete
 
+      # 7. Login to Amazon ECR
       - name: Login to Amazon ECR
         if: github.event_name == 'push'
         uses: aws-actions/amazon-ecr-login@v2
 
+      # 8. Build and push backend Docker image
       - name: Build and push backend Docker image
         if: github.event_name == 'push'
         uses: docker/build-push-action@v6
@@ -70,6 +78,7 @@ jobs:
           push: true
           tags: 488571556793.dkr.ecr.ap-south-1.amazonaws.com/devops-graphql-server:${{ github.sha }}
 
+      # 9. Download and update ECS task definition
       - name: Download current ECS task definition
         if: github.event_name == 'push'
         run: |
@@ -79,17 +88,32 @@ jobs:
             --query taskDefinition \
             --output json > task-definition.json
 
-          jq 'del(
-            .taskDefinitionArn,
-            .revision,
-            .status,
-            .requiresAttributes,
-            .compatibilities,
-            .registeredAt,
-            .registeredBy,
-            .deregisteredAt
-          )' task-definition.json > task-definition-clean.json
+          jq '
+            del(
+              .taskDefinitionArn,
+              .revision,
+              .status,
+              .requiresAttributes,
+              .compatibilities,
+              .registeredAt,
+              .registeredBy,
+              .deregisteredAt
+            )
+            |
+            .containerDefinitions |= map(
+              if .name == "graphql-server" then
+                .environment = (
+                  (.environment // [])
+                  | map(select(.name != "DB_SSL"))
+                  + [{"name": "DB_SSL", "value": "true"}]
+                )
+              else
+                .
+              end
+            )
+          ' task-definition.json > task-definition-clean.json
 
+      # 10. Update ECS container image
       - name: Update ECS task definition image
         if: github.event_name == 'push'
         id: task-def
@@ -99,6 +123,7 @@ jobs:
           container-name: graphql-server
           image: 488571556793.dkr.ecr.ap-south-1.amazonaws.com/devops-graphql-server:${{ github.sha }}
 
+      # 11. Deploy backend to ECS Fargate
       - name: Deploy backend to ECS Fargate
         if: github.event_name == 'push'
         uses: aws-actions/amazon-ecs-deploy-task-definition@v2
@@ -107,3 +132,4 @@ jobs:
           service: devops-graphql-service
           cluster: devops-assignment-cluster
           wait-for-service-stability: true
+```
