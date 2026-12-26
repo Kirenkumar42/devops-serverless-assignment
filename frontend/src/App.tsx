@@ -150,16 +150,32 @@ function App() {
     const socket = new WebSocket(WS_URL, "graphql-transport-ws");
     let subscriptionStarted = false;
 
-    socket.onopen = () => {
-      console.log("GraphQL WebSocket connected");
+socket.onopen = async () => {
+  try {
+    const session = await fetchAuthSession();
+    const accessToken = session.tokens?.accessToken?.toString();
 
-      socket.send(
-        JSON.stringify({
-          type: "connection_init",
-        })
-      );
-    };
+    if (!accessToken) {
+      console.error("WebSocket authentication token not found");
+      socket.close(4401, "Authentication required");
+      return;
+    }
 
+    socket.send(
+      JSON.stringify({
+        type: "connection_init",
+        payload: {
+          authorization: `Bearer ${accessToken}`,
+        },
+      })
+    );
+
+    console.log("WebSocket authentication request sent");
+  } catch (error) {
+    console.error("Unable to authenticate WebSocket:", error);
+    socket.close(4401, "Authentication failed");
+  }
+};
     socket.onmessage = (event) => {
       try {
         const message = JSON.parse(event.data);

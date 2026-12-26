@@ -27,3 +27,13 @@ npm-debug.log*
 # OS/editor files
 .DS_Store
 .vscode/
+
+.aws-sam/
+frontend/*.bkp
+frontend/frontend@0.0.0
+frontend/tsc
+
+.aws-sam/
+frontend/*.bkp
+frontend/frontend@0.0.0
+frontend/tsc

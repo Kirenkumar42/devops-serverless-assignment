@@ -1,4 +1,4 @@
-
+import { CognitoJwtVerifier } from "aws-jwt-verify";
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -123,11 +123,37 @@ async function startServer() {
         path: "/graphql"
     });
 
-    const serverCleanup = useServer(
-        { schema },
-        wsServer
-    );
+const cognitoVerifier = CognitoJwtVerifier.create({
+    userPoolId: process.env.COGNITO_USER_POOL_ID || "ap-south-1_lfVkugMrN",
+    tokenUse: "access",
+    clientId: process.env.COGNITO_CLIENT_ID || "6ji0fu1eubruia8drc5or27s6i"
+});
 
+const serverCleanup = useServer(
+    {
+        schema,
+        onConnect: async (ctx) => {
+            const authorization = ctx.connectionParams?.authorization;
+
+            if (typeof authorization !== "string") {
+                console.warn("WebSocket rejected: missing authentication");
+                throw new Error("Unauthorized");
+            }
+
+            const token = authorization.replace(/^Bearer\s+/i, "");
+
+            try {
+                await cognitoVerifier.verify(token);
+                console.log("WebSocket authenticated with Cognito");
+                return true;
+            } catch (error) {
+                console.warn("WebSocket rejected: invalid Cognito token");
+                throw new Error("Unauthorized");
+            }
+        }
+    },
+    wsServer
+);
     const port = Number(process.env.PORT || 4000);
 
     httpServer.listen(port, "0.0.0.0", () => {
