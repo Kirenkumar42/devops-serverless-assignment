@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useState } from "react";
 import "./App.css";
 
@@ -9,6 +10,7 @@ interface Task {
 }
 
 const API_URL = import.meta.env.VITE_GRAPHQL_URL;
+const WS_URL = import.meta.env.VITE_GRAPHQL_WS_URL;
 
 async function graphqlRequest(query: string, variables = {}) {
   const response = await fetch(API_URL, {
@@ -37,6 +39,7 @@ function App() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [wsConnected, setWsConnected] = useState(false);
 
   const loadTasks = useCallback(async () => {
     setLoading(true);
@@ -62,10 +65,111 @@ function App() {
     }
   }, []);
 
+  // Load tasks when the application starts.
   useEffect(() => {
     void loadTasks();
   }, [loadTasks]);
 
+  // GraphQL WebSocket subscription.
+  useEffect(() => {
+    if (!WS_URL) {
+      console.error("WebSocket URL is not configured");
+      return;
+    }
+
+    const socket = new WebSocket(WS_URL, "graphql-transport-ws");
+    let subscriptionStarted = false;
+
+    socket.onopen = () => {
+      console.log("GraphQL WebSocket connected");
+
+      socket.send(
+        JSON.stringify({
+          type: "connection_init",
+        })
+      );
+    };
+
+    socket.onmessage = (event) => {
+      try {
+        const message = JSON.parse(event.data);
+
+        if (message.type === "connection_ack" && !subscriptionStarted) {
+          subscriptionStarted = true;
+          setWsConnected(true);
+
+          socket.send(
+            JSON.stringify({
+              id: "1",
+              type: "subscribe",
+              payload: {
+                query: `
+                  subscription {
+                    taskCreated {
+                      id
+                      title
+                      status
+                      createdAt
+                    }
+                  }
+                `,
+              },
+            })
+          );
+
+          console.log("Task subscription started");
+        }
+
+        if (message.type === "next" && message.id === "1") {
+          const newTask: Task = message.payload.data.taskCreated;
+
+          setTasks((currentTasks) => [
+            newTask,
+            ...currentTasks.filter((task) => task.id !== newTask.id),
+          ]);
+
+          setSuccess(`New task received: ${newTask.title}`);
+        }
+
+        if (message.type === "ping") {
+          socket.send(JSON.stringify({ type: "pong" }));
+        }
+
+        if (message.type === "error") {
+          console.error("Subscription error:", message.payload);
+        }
+      } catch (err) {
+        console.error("Unable to process WebSocket message:", err);
+      }
+    };
+
+    socket.onerror = (event) => {
+      console.error("GraphQL WebSocket error:", event);
+      setWsConnected(false);
+    };
+
+    socket.onclose = () => {
+      console.log("GraphQL WebSocket disconnected");
+      setWsConnected(false);
+    };
+
+    return () => {
+      if (socket.readyState === WebSocket.OPEN) {
+        if (subscriptionStarted) {
+          socket.send(
+            JSON.stringify({
+              id: "1",
+              type: "complete",
+            })
+          );
+        }
+      }
+
+      socket.close();
+    };
+  }, []);
+
+  // Create a task through API Gateway and Lambda.
   async function createTask(e: React.FormEvent) {
     e.preventDefault();
 
@@ -98,6 +202,7 @@ function App() {
     }
   }
 
+  // Update task status through API Gateway and Lambda.
   async function updateStatus(id: string, status: string) {
     setError("");
     setSuccess("");
@@ -134,7 +239,10 @@ function App() {
           <h1>TaskFlow</h1>
           <p>AWS Serverless Task Management</p>
         </div>
-        <span className="connection">● GraphQL API</span>
+
+        <span className="connection">
+          ● GraphQL API | WebSocket {wsConnected ? "Connected" : "Disconnected"}
+        </span>
       </header>
 
       <section className="welcome">
@@ -142,6 +250,7 @@ function App() {
           <h2>Task Management Dashboard</h2>
           <p>Manage your tasks using your AWS GraphQL backend.</p>
         </div>
+
         <button className="refresh" onClick={() => void loadTasks()}>
           Refresh Tasks
         </button>
@@ -152,10 +261,12 @@ function App() {
           <span>Total Tasks</span>
           <strong>{tasks.length}</strong>
         </article>
+
         <article className="stat-card">
           <span>Pending Tasks</span>
           <strong>{pending}</strong>
         </article>
+
         <article className="stat-card">
           <span>Completed Tasks</span>
           <strong>{completed}</strong>
@@ -164,6 +275,7 @@ function App() {
 
       <section className="panel">
         <h3>Create a New Task</h3>
+
         <form onSubmit={createTask} className="task-form">
           <input
             value={title}
@@ -171,6 +283,7 @@ function App() {
             placeholder="Enter your task title..."
             maxLength={255}
           />
+
           <button disabled={saving || !title.trim()}>
             {saving ? "Adding..." : "Add Task"}
           </button>
@@ -196,6 +309,7 @@ function App() {
               <article className="task-item" key={task.id}>
                 <div className="task-info">
                   <strong>{task.title}</strong>
+
                   <small>
                     ID: {task.id} ·{" "}
                     {new Date(task.createdAt).toLocaleString()}
@@ -203,9 +317,7 @@ function App() {
                 </div>
 
                 <div className="task-actions">
-                  <span
-                    className={`status ${task.status.toLowerCase()}`}
-                  >
+                  <span className={`status ${task.status.toLowerCase()}`}>
                     {task.status}
                   </span>
 
