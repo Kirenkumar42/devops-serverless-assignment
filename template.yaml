@@ -1,0 +1,107 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: GraphQL Serverless Microservices - Existing AWS Lambda Architecture
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Handler: index.handler
+    Timeout: 30
+    MemorySize: 256
+    Architectures:
+      - x86_64
+
+Resources:
+
+  GraphQLRouter:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: devops-graphql-router
+      CodeUri: lambda/graphql-microservices/build/router/
+      Role: arn:aws:iam::488571556793:role/devops-graphql-router-role
+      Environment:
+        Variables:
+          HEALTH_FUNCTION: devops-graphql-health
+          GET_TASKS_FUNCTION: devops-graphql-get-tasks
+          CREATE_TASK_FUNCTION: devops-graphql-create-task
+          UPDATE_TASK_FUNCTION: devops-graphql-update-task
+
+  GraphQLHealth:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: devops-graphql-health
+      CodeUri: lambda/graphql-microservices/build/health/
+      Role: arn:aws:iam::488571556793:role/devops-graphql-health-role
+      VpcConfig:
+        SubnetIds:
+          - subnet-0ccbed065512b5e94
+          - subnet-015f068a0bb68aba9
+        SecurityGroupIds:
+          - sg-0c380038b4e9bf049
+      Environment:
+        Variables:
+          DB_HOST: devops-assignment-db.cluster-c702ek2mavdy.ap-south-1.rds.amazonaws.com
+          DB_PORT: '5432'
+          DB_NAME: devopsdb
+          DB_SECRET_ARN: arn:aws:secretsmanager:ap-south-1:488571556793:secret:rds!cluster-50160f0a-0d76-487a-ab54-abdd6f4f8ee3-CHUznS
+          FUNCTION_ACTION: health
+
+  GraphQLCreateTask:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: devops-graphql-create-task
+      CodeUri: lambda/graphql-microservices/build/create-task/
+      Role: arn:aws:iam::488571556793:role/devops-graphql-db-resolver-role
+      VpcConfig:
+        SubnetIds:
+          - subnet-0ccbed065512b5e94
+          - subnet-015f068a0bb68aba9
+        SecurityGroupIds:
+          - sg-0c380038b4e9bf049
+      Environment:
+        Variables:
+          DB_HOST: devops-assignment-db.cluster-c702ek2mavdy.ap-south-1.rds.amazonaws.com
+          DB_PORT: '5432'
+          DB_NAME: devopsdb
+          DB_SECRET_ARN: arn:aws:secretsmanager:ap-south-1:488571556793:secret:rds!cluster-50160f0a-0d76-487a-ab54-abdd6f4f8ee3-CHUznS
+          FUNCTION_ACTION: createTask
+
+  GraphQLGetTasks:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: devops-graphql-get-tasks
+      CodeUri: lambda/graphql-microservices/build/get-tasks/
+      Role: arn:aws:iam::488571556793:role/devops-graphql-db-resolver-role
+      VpcConfig:
+        SubnetIds:
+          - subnet-0ccbed065512b5e94
+          - subnet-015f068a0bb68aba9
+        SecurityGroupIds:
+          - sg-0c380038b4e9bf049
+      Environment:
+        Variables:
+          DB_HOST: devops-assignment-db.cluster-c702ek2mavdy.ap-south-1.rds.amazonaws.com
+          DB_PORT: '5432'
+          DB_NAME: devopsdb
+          DB_SECRET_ARN: arn:aws:secretsmanager:ap-south-1:488571556793:secret:rds!cluster-50160f0a-0d76-487a-ab54-abdd6f4f8ee3-CHUznS
+          FUNCTION_ACTION: getTasks
+
+  GraphQLUpdateTask:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: devops-graphql-update-task
+      CodeUri: lambda/graphql-microservices/build/update-task/
+      Role: arn:aws:iam::488571556793:role/devops-graphql-db-resolver-role
+      VpcConfig:
+        SubnetIds:
+          - subnet-0ccbed065512b5e94
+          - subnet-015f068a0bb68aba9
+        SecurityGroupIds:
+          - sg-0c380038b4e9bf049
+      Environment:
+        Variables:
+          DB_HOST: devops-assignment-db.cluster-c702ek2mavdy.ap-south-1.rds.amazonaws.com
+          DB_PORT: '5432'
+          DB_NAME: devopsdb
+          DB_SECRET_ARN: arn:aws:secretsmanager:ap-south-1:488571556793:secret:rds!cluster-50160f0a-0d76-487a-ab54-abdd6f4f8ee3-CHUznS
+          FUNCTION_ACTION: updateTask

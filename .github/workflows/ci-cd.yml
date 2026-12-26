@@ -30,6 +30,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Lint frontend
+        working-directory: frontend
+        run: npm run lint
+
       - name: Build frontend
         working-directory: frontend
         env:
@@ -42,6 +46,10 @@ jobs:
         working-directory: graphql-server
         run: npm ci
 
+      - name: Test backend
+        working-directory: graphql-server
+        run: npm test
+
       - name: Build backend
         working-directory: graphql-server
         run: npm run build
@@ -49,8 +57,15 @@ jobs:
       # LAMBDA PACKAGING
       - name: Install Lambda dependencies
         working-directory: lambda/graphql-microservices
-        run: npm ci --omit=dev
+        run: npm ci
 
+      - name: Test Lambda functions
+        working-directory: lambda/graphql-microservices
+        run: npm test
+
+      - name: Install production Lambda dependencies
+        working-directory: lambda/graphql-microservices
+        run: npm ci --omit=dev
       - name: Package Lambda functions
         run: |
           set -euo pipefail
@@ -80,6 +95,9 @@ jobs:
 
             cp "$ROOT/src/resolver.mjs" \
               "$PACKAGES/$FUNCTION/index.mjs"
+
+            cp "$ROOT/src/resolver-core.mjs" \
+              "$PACKAGES/$FUNCTION/resolver-core.mjs"
 
             cp "$ROOT/db.mjs" \
               "$PACKAGES/$FUNCTION/db.mjs"

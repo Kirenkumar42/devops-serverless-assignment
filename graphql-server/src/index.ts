@@ -9,29 +9,77 @@ import { expressMiddleware } from "@as-integrations/express5";
 import { WebSocketServer } from "ws";
 import { useServer } from "graphql-ws/use/ws";
 import { makeExecutableSchema } from "@graphql-tools/schema";
-
+import { RedisPubSub } from "graphql-redis-subscriptions";
+import { Redis } from "ioredis";
 import { typeDefs } from "./graphql/schema.js";
-import { resolvers } from "./resolvers/index.js";
+import { createResolvers, type DatabasePool } from "./resolvers/index.js";
 import { pool } from "./config/database.js";
 
 dotenv.config();
 
 async function startServer() {
+    const redisHost = process.env.REDIS_HOST;
+    const redisPassword = process.env.REDIS_PASSWORD;
+    const redisUsername = process.env.REDIS_USERNAME;
+
+    if (!redisHost || !redisPassword || !redisUsername) {
+        throw new Error("Redis environment variables are missing");
+    }
+
+    const redisOptions = {
+        host: redisHost,
+        port: Number(process.env.REDIS_PORT || 6379),
+        username: redisUsername,
+        password: redisPassword,
+        tls: process.env.REDIS_TLS === "true" ? {} : undefined,
+        lazyConnect: true,
+        maxRetriesPerRequest: null,
+        retryStrategy: (times: number) =>
+            Math.min(times * 500, 5000)
+    };
+
+    const publisher = new Redis(redisOptions);
+    const subscriber = new Redis(redisOptions);
+
+    publisher.on("error", (error: Error) => {
+        console.error("Redis publisher error:", error.message);
+    });
+
+    subscriber.on("error", (error: Error) => {
+        console.error("Redis subscriber error:", error.message);
+    });
+
+    console.log("Connecting to Valkey...");
+
+    await Promise.all([
+        publisher.connect(),
+        subscriber.connect()
+    ]);
+
+    console.log("Valkey publisher and subscriber connected");
+
+    const pubsub = new RedisPubSub({
+        publisher: publisher as never,
+        subscriber: subscriber as never
+    });
+
     const app = express();
     const httpServer = createServer(app);
+
+    const resolvers = createResolvers(
+        pool as unknown as DatabasePool,
+        pubsub as unknown as Parameters<typeof createResolvers>[1]
+    );
 
     const schema = makeExecutableSchema({
         typeDefs,
         resolvers
     });
 
-    const apolloServer = new ApolloServer({
-        schema
-    });
+    const apolloServer = new ApolloServer({ schema });
 
     await apolloServer.start();
 
-    // GraphQL API
     app.use(
         "/graphql",
         cors(),
@@ -39,7 +87,6 @@ async function startServer() {
         expressMiddleware(apolloServer)
     );
 
-    // Application health check (no database dependency)
     app.get("/health", (_req, res) => {
         res.status(200).json({
             status: "healthy",
@@ -47,26 +94,30 @@ async function startServer() {
         });
     });
 
-    // Database readiness check
     app.get("/ready", async (_req, res) => {
         try {
             await pool.query("SELECT 1");
 
+            if (publisher.status !== "ready" ||
+                subscriber.status !== "ready") {
+                throw new Error("Valkey is not ready");
+            }
+
             res.status(200).json({
                 status: "ready",
-                database: "connected"
+                database: "connected",
+                redis: "connected"
             });
         } catch (error) {
-            console.error("Database readiness check failed:", error);
+            console.error("Readiness check failed:", error);
 
             res.status(503).json({
                 status: "not ready",
-                database: "disconnected"
+                database: "or redis disconnected"
             });
         }
     });
 
-    // WebSocket subscriptions
     const wsServer = new WebSocketServer({
         server: httpServer,
         path: "/graphql"
@@ -79,15 +130,13 @@ async function startServer() {
 
     const port = Number(process.env.PORT || 4000);
 
-    // Listen on all network interfaces
     httpServer.listen(port, "0.0.0.0", () => {
         console.log(`GraphQL server running on port ${port}`);
-        console.log(`Health endpoint: /health`);
-        console.log(`Readiness endpoint: /ready`);
-        console.log(`WebSocket subscriptions: /graphql`);
+        console.log("Health endpoint: /health");
+        console.log("Readiness endpoint: /ready");
+        console.log("WebSocket subscriptions: /graphql");
     });
 
-    // Graceful shutdown
     let shuttingDown = false;
 
     const shutdown = async () => {
@@ -104,8 +153,14 @@ async function startServer() {
             httpServer.close(() => resolve());
         });
 
+        await Promise.all([
+            publisher.quit(),
+            subscriber.quit()
+        ]);
+
         await pool.end();
 
+        console.log("Server shutdown completed");
         process.exit(0);
     };
 

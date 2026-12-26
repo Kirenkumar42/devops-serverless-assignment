@@ -1,83 +1,108 @@
-import { pool } from "../config/database.js";
+
 import { PubSub } from "graphql-subscriptions";
 
-const pubsub = new PubSub();
+export interface TaskRow {
+    id: number;
+    title: string;
+    status: string;
+    created_at: Date | string;
+}
 
-const TASK_CREATED = "TASK_CREATED";
+export interface DatabasePool {
+    query(
+        sql: string,
+        values?: unknown[]
+    ): Promise<{ rows: TaskRow[] }>;
+}
 
-export const resolvers = {
+interface PubSubEngine {
+    publish(trigger: string, payload: unknown): Promise<void>;
+    asyncIterableIterator<T>(triggers: string): AsyncIterableIterator<T>;
+}
 
-    Query: {
+export function createResolvers(
+    pool: DatabasePool,
+    pubsub: PubSubEngine = new PubSub() as unknown as PubSubEngine
+) {
+    const TASK_CREATED = "TASK_CREATED";
 
-        health: () => "GraphQL API is healthy",
+    return {
+        Query: {
+            health: () => "GraphQL API is healthy",
 
-        tasks: async () => {
-            const result = await pool.query(
-                "SELECT * FROM tasks ORDER BY id DESC"
-            );
+            tasks: async () => {
+                const result = await pool.query(
+                    "SELECT * FROM tasks ORDER BY id DESC"
+                );
 
-            return result.rows;
+                return result.rows;
+            },
+
+            task: async (_: unknown, { id }: { id: string }) => {
+                const result = await pool.query(
+                    "SELECT * FROM tasks WHERE id = $1",
+                    [id]
+                );
+
+                return result.rows[0] || null;
+            }
         },
 
-        task: async (_: unknown, { id }: { id: string }) => {
-            const result = await pool.query(
-                "SELECT * FROM tasks WHERE id = $1",
-                [id]
-            );
+        Mutation: {
+            createTask: async (
+                _: unknown,
+                { title }: { title: string }
+            ) => {
+                const result = await pool.query(
+                    `INSERT INTO tasks (title)
+                     VALUES ($1)
+                     RETURNING *`,
+                    [title]
+                );
 
-            return result.rows[0] || null;
-        }
-    },
+                const task = result.rows[0];
 
-    Mutation: {
+       console.log(
+    `[CROSS-TASK TEST] Mutation handled by ECS task: ${process.env.HOSTNAME}`
+);
 
-        createTask: async (
-            _: unknown,
-            { title }: { title: string }
-        ) => {
+         await pubsub.publish(TASK_CREATED, {
+                    taskCreated: task
+                });
 
-            const result = await pool.query(
-                `INSERT INTO tasks (title)
-                 VALUES ($1)
-                 RETURNING *`,
-                [title]
-            );
+                return task;
+            },
 
-            const task = result.rows[0];
+            updateTaskStatus: async (
+                _: unknown,
+                { id, status }: { id: string; status: string }
+            ) => {
+                const result = await pool.query(
+                    `UPDATE tasks
+                     SET status = $1
+                     WHERE id = $2
+                     RETURNING *`,
+                    [status, id]
+                );
 
-            await pubsub.publish(TASK_CREATED, {
-                taskCreated: task
-            });
-
-            return task;
+                return result.rows[0] || null;
+            }
         },
 
-        updateTaskStatus: async (
-            _: unknown,
-            { id, status }: { id: string; status: string }
-        ) => {
-
-            const result = await pool.query(
-                `UPDATE tasks
-                 SET status = $1
-                 WHERE id = $2
-                 RETURNING *`,
-                [status, id]
+Subscription: {
+    taskCreated: {
+        subscribe: () => {
+            console.log(
+                `[CROSS-TASK TEST] Subscription handled by ECS task: ${process.env.HOSTNAME}`
             );
 
-            return result.rows[0] || null;
+            return pubsub.asyncIterableIterator(TASK_CREATED);
         }
-    },
-
-    Subscription: {
-
-        taskCreated: {
-            subscribe: () => pubsub.asyncIterableIterator(TASK_CREATED)
-        }
-    },
-
-    Task: {
-        createdAt: (task: { created_at: Date }) =>
-            task.created_at.toISOString()
     }
-};
+},
+        Task: {
+            createdAt: (task: TaskRow) =>
+                new Date(task.created_at).toISOString()
+        }
+    };
+}
