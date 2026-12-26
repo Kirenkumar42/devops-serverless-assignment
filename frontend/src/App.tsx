@@ -1,5 +1,11 @@
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  fetchAuthSession,
+  getCurrentUser,
+  signInWithRedirect,
+  signOut,
+} from "aws-amplify/auth";
 import "./App.css";
 
 interface Task {
@@ -13,9 +19,19 @@ const API_URL = import.meta.env.VITE_GRAPHQL_URL;
 const WS_URL = import.meta.env.VITE_GRAPHQL_WS_URL;
 
 async function graphqlRequest(query: string, variables = {}) {
+  const session = await fetchAuthSession();
+  const accessToken = session.tokens?.accessToken?.toString();
+
+  if (!accessToken) {
+    throw new Error("Authentication token not found. Please log in again.");
+  }
+
   const response = await fetch(API_URL, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
     body: JSON.stringify({ query, variables }),
   });
 
@@ -33,6 +49,10 @@ async function graphqlRequest(query: string, variables = {}) {
 }
 
 function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [userEmail, setUserEmail] = useState("");
+
   const [tasks, setTasks] = useState<Task[]>([]);
   const [title, setTitle] = useState("");
   const [loading, setLoading] = useState(false);
@@ -40,6 +60,55 @@ function App() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [wsConnected, setWsConnected] = useState(false);
+
+  // Check Cognito login status.
+  useEffect(() => {
+    async function checkAuthentication() {
+      try {
+        const user = await getCurrentUser();
+
+        setIsAuthenticated(true);
+        setUserEmail(
+          user.signInDetails?.loginId || user.username
+        );
+      } catch {
+        setIsAuthenticated(false);
+      } finally {
+        setAuthLoading(false);
+      }
+    }
+
+    void checkAuthentication();
+  }, []);
+
+  // Login with Amazon Cognito.
+  async function handleLogin() {
+    setError("");
+
+    try {
+      await signInWithRedirect();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Unable to start login"
+      );
+    }
+  }
+
+  // Logout from Amazon Cognito.
+  async function handleLogout() {
+    try {
+      await signOut();
+      setIsAuthenticated(false);
+      setUserEmail("");
+      setTasks([]);
+      setSuccess("");
+      setError("");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Unable to log out"
+      );
+    }
+  }
 
   const loadTasks = useCallback(async () => {
     setLoading(true);
@@ -65,15 +134,16 @@ function App() {
     }
   }, []);
 
-  // Load tasks when the application starts.
+  // Load tasks after successful login.
   useEffect(() => {
-    void loadTasks();
-  }, [loadTasks]);
+    if (isAuthenticated) {
+      void loadTasks();
+    }
+  }, [isAuthenticated, loadTasks]);
 
   // GraphQL WebSocket subscription.
   useEffect(() => {
-    if (!WS_URL) {
-      console.error("WebSocket URL is not configured");
+    if (!isAuthenticated || !WS_URL) {
       return;
     }
 
@@ -149,7 +219,6 @@ function App() {
     };
 
     socket.onclose = () => {
-      console.log("GraphQL WebSocket disconnected");
       setWsConnected(false);
     };
 
@@ -166,11 +235,12 @@ function App() {
       }
 
       socket.close();
+      setWsConnected(false);
     };
-  }, []);
+  }, [isAuthenticated]);
 
-  // Create a task through API Gateway and Lambda.
-  async function createTask(e: React.FormEvent) {
+  // Create a task.
+  async function createTask(e: FormEvent) {
     e.preventDefault();
 
     if (!title.trim()) return;
@@ -202,7 +272,7 @@ function App() {
     }
   }
 
-  // Update task status through API Gateway and Lambda.
+  // Update task status.
   async function updateStatus(id: string, status: string) {
     setError("");
     setSuccess("");
@@ -232,6 +302,38 @@ function App() {
 
   const pending = tasks.length - completed;
 
+  // Authentication loading screen.
+  if (authLoading) {
+    return (
+      <main className="dashboard">
+        <section className="panel">
+          <h2>Checking authentication...</h2>
+          <p>Please wait.</p>
+        </section>
+      </main>
+    );
+  }
+
+  // Login screen.
+  if (!isAuthenticated) {
+    return (
+      <main className="dashboard">
+        <section className="panel">
+          <h1>TaskFlow</h1>
+          <h2>Welcome to Task Management</h2>
+          <p>Sign in with your Amazon Cognito account to continue.</p>
+
+          {error && <div className="message error">{error}</div>}
+
+          <button onClick={() => void handleLogin()}>
+            Login with Amazon Cognito
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  // Authenticated dashboard.
   return (
     <main className="dashboard">
       <header className="topbar">
@@ -240,9 +342,16 @@ function App() {
           <p>AWS Serverless Task Management</p>
         </div>
 
-        <span className="connection">
-          ● GraphQL API | WebSocket {wsConnected ? "Connected" : "Disconnected"}
-        </span>
+        <div>
+          <span className="connection">
+            ● GraphQL API | WebSocket{" "}
+            {wsConnected ? "Connected" : "Disconnected"}
+          </span>
+          <p>Logged in: {userEmail}</p>
+          <button onClick={() => void handleLogout()}>
+            Logout
+          </button>
+        </div>
       </header>
 
       <section className="welcome">
