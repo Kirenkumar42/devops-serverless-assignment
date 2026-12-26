@@ -1,3 +1,4 @@
+
 name: DevOps Assignment CI/CD
 
 on:
@@ -42,6 +43,59 @@ jobs:
         working-directory: graphql-server
         run: npm run build
 
+      - name: Install Lambda dependencies
+        working-directory: lambda/graphql-microservices
+        run: npm ci --omit=dev
+
+      - name: Package Lambda functions
+        run: |
+          set -euo pipefail
+
+          ROOT=lambda/graphql-microservices
+          PACKAGES="$RUNNER_TEMP/lambda-packages"
+
+          rm -rf "$PACKAGES"
+          mkdir -p "$PACKAGES"
+
+          # Router package
+          mkdir -p "$PACKAGES/router"
+          cp "$ROOT/src/router.mjs" "$PACKAGES/router/index.mjs"
+          cp -a "$ROOT/node_modules" "$PACKAGES/router/"
+
+          # Download the official AWS RDS CA bundle
+          mkdir -p "$ROOT/certs"
+          curl -fsSL \
+            https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+            -o "$ROOT/certs/global-bundle.pem"
+
+          # Database resolver packages
+          for FUNCTION in health get-tasks create-task update-task
+          do
+            mkdir -p "$PACKAGES/$FUNCTION/certs"
+
+            cp "$ROOT/src/resolver.mjs" \
+              "$PACKAGES/$FUNCTION/index.mjs"
+
+            cp "$ROOT/db.mjs" \
+              "$PACKAGES/$FUNCTION/db.mjs"
+
+            cp "$ROOT/certs/global-bundle.pem" \
+              "$PACKAGES/$FUNCTION/certs/global-bundle.pem"
+
+            cp -a "$ROOT/node_modules" \
+              "$PACKAGES/$FUNCTION/"
+
+            (
+              cd "$PACKAGES/$FUNCTION"
+              zip -qr "$RUNNER_TEMP/$FUNCTION.zip" .
+            )
+          done
+
+          (
+            cd "$PACKAGES/router"
+            zip -qr "$RUNNER_TEMP/router.zip" .
+          )
+
       - name: Configure AWS credentials
         if: github.event_name == 'push'
         uses: aws-actions/configure-aws-credentials@v4
@@ -49,6 +103,28 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-south-1
+
+      - name: Deploy Lambda functions
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+
+          aws lambda update-function-code \
+            --function-name devops-graphql-router \
+            --zip-file fileb://$RUNNER_TEMP/router.zip
+
+          for FUNCTION in health get-tasks create-task update-task
+          do
+            aws lambda update-function-code \
+              --function-name "devops-graphql-$FUNCTION" \
+              --zip-file "fileb://$RUNNER_TEMP/$FUNCTION.zip"
+          done
+
+          for FUNCTION in router health get-tasks create-task update-task
+          do
+            aws lambda wait function-updated \
+              --function-name "devops-graphql-$FUNCTION"
+          done
 
       - name: Deploy frontend to S3
         if: github.event_name == 'push'

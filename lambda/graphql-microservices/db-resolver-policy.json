@@ -1,0 +1,10 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:ap-south-1:488571556793:secret:rds!cluster-50160f0a-0d76-487a-ab54-abdd6f4f8ee3-*"
+    }
+  ]
+}

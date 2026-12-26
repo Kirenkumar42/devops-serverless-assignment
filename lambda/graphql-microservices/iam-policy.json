@@ -1,0 +1,20 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:ap-south-1:488571556793:secret:rds!cluster-50160f0a-0d76-487a-ab54-abdd6f4f8ee3-*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "lambda:InvokeFunction",
+      "Resource": [
+        "arn:aws:lambda:ap-south-1:488571556793:function:devops-graphql-health",
+        "arn:aws:lambda:ap-south-1:488571556793:function:devops-graphql-get-tasks",
+        "arn:aws:lambda:ap-south-1:488571556793:function:devops-graphql-create-task",
+        "arn:aws:lambda:ap-south-1:488571556793:function:devops-graphql-update-task"
+      ]
+    }
+  ]
+}
