@@ -33,8 +33,8 @@ jobs:
         working-directory: frontend
         env:
           VITE_GRAPHQL_URL: ${{ vars.VITE_GRAPHQL_URL }}
+          VITE_GRAPHQL_WS_URL: ${{ vars.VITE_GRAPHQL_WS_URL }}
         run: npm run build
-
       - name: Install backend dependencies
         working-directory: graphql-server
         run: npm ci
