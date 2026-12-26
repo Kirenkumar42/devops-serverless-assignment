@@ -25,6 +25,7 @@ jobs:
         with:
           node-version: 22
 
+      # FRONTEND BUILD
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
@@ -35,6 +36,8 @@ jobs:
           VITE_GRAPHQL_URL: ${{ vars.VITE_GRAPHQL_URL }}
           VITE_GRAPHQL_WS_URL: ${{ vars.VITE_GRAPHQL_WS_URL }}
         run: npm run build
+
+      # BACKEND BUILD
       - name: Install backend dependencies
         working-directory: graphql-server
         run: npm ci
@@ -43,6 +46,7 @@ jobs:
         working-directory: graphql-server
         run: npm run build
 
+      # LAMBDA PACKAGING
       - name: Install Lambda dependencies
         working-directory: lambda/graphql-microservices
         run: npm ci --omit=dev
@@ -57,18 +61,19 @@ jobs:
           rm -rf "$PACKAGES"
           mkdir -p "$PACKAGES"
 
-          # Router package
+          # Package router
           mkdir -p "$PACKAGES/router"
           cp "$ROOT/src/router.mjs" "$PACKAGES/router/index.mjs"
           cp -a "$ROOT/node_modules" "$PACKAGES/router/"
 
-          # Download the official AWS RDS CA bundle
+          # Download AWS RDS CA bundle
           mkdir -p "$ROOT/certs"
+
           curl -fsSL \
             https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
             -o "$ROOT/certs/global-bundle.pem"
 
-          # Database resolver packages
+          # Package database resolver functions
           for FUNCTION in health get-tasks create-task update-task
           do
             mkdir -p "$PACKAGES/$FUNCTION/certs"
@@ -91,11 +96,13 @@ jobs:
             )
           done
 
+          # Package router
           (
             cd "$PACKAGES/router"
             zip -qr "$RUNNER_TEMP/router.zip" .
           )
 
+      # AWS AUTHENTICATION
       - name: Configure AWS credentials
         if: github.event_name == 'push'
         uses: aws-actions/configure-aws-credentials@v4
@@ -104,6 +111,7 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-south-1
 
+      # LAMBDA DEPLOYMENT
       - name: Deploy Lambda functions
         if: github.event_name == 'push'
         run: |
@@ -111,7 +119,7 @@ jobs:
 
           aws lambda update-function-code \
             --function-name devops-graphql-router \
-            --zip-file fileb://$RUNNER_TEMP/router.zip
+            --zip-file "fileb://$RUNNER_TEMP/router.zip"
 
           for FUNCTION in health get-tasks create-task update-task
           do
@@ -126,11 +134,17 @@ jobs:
               --function-name "devops-graphql-$FUNCTION"
           done
 
+      # FRONTEND DEPLOYMENT
       - name: Deploy frontend to S3
         if: github.event_name == 'push'
         run: |
-          aws s3 sync frontend/dist/ s3://${{ vars.S3_BUCKET }}/ --delete
+          set -euo pipefail
 
+          aws s3 sync frontend/dist/ \
+            "s3://${{ vars.S3_BUCKET }}/" \
+            --delete
+
+      # DOCKER IMAGE BUILD AND PUSH
       - name: Login to Amazon ECR
         if: github.event_name == 'push'
         uses: aws-actions/amazon-ecr-login@v2
@@ -143,11 +157,41 @@ jobs:
           push: true
           tags: 488571556793.dkr.ecr.ap-south-1.amazonaws.com/devops-graphql-server:${{ github.sha }}
 
+      # CAPTURE CURRENT ECS TASK DEFINITION
+      - name: Capture previous ECS task definition
+        if: github.event_name == 'push'
+        id: previous-task
+        run: |
+          set -euo pipefail
+
+          PREVIOUS_TASK_DEFINITION=$(aws ecs describe-services \
+            --cluster devops-assignment-cluster \
+            --services devops-graphql-service \
+            --region ap-south-1 \
+            --query 'services[0].taskDefinition' \
+            --output text)
+
+          if [ -z "$PREVIOUS_TASK_DEFINITION" ] || \
+             [ "$PREVIOUS_TASK_DEFINITION" = "None" ]; then
+            echo "ERROR: Could not find the active ECS task definition."
+            exit 1
+          fi
+
+          echo "Previous task definition: $PREVIOUS_TASK_DEFINITION"
+
+          echo "previous_task_definition=$PREVIOUS_TASK_DEFINITION" \
+            >> "$GITHUB_OUTPUT"
+
+      # DOWNLOAD ACTIVE TASK DEFINITION
       - name: Download current ECS task definition
         if: github.event_name == 'push'
+        env:
+          PREVIOUS_TASK_DEFINITION: ${{ steps.previous-task.outputs.previous_task_definition }}
         run: |
+          set -euo pipefail
+
           aws ecs describe-task-definition \
-            --task-definition devops-graphql-task \
+            --task-definition "$PREVIOUS_TASK_DEFINITION" \
             --region ap-south-1 \
             --query taskDefinition \
             --output json > task-definition.json
@@ -175,6 +219,7 @@ jobs:
             )
           ' task-definition.json > task-definition-clean.json
 
+      # UPDATE ECS IMAGE
       - name: Update ECS task definition image
         if: github.event_name == 'push'
         id: task-def
@@ -184,11 +229,60 @@ jobs:
           container-name: graphql-server
           image: 488571556793.dkr.ecr.ap-south-1.amazonaws.com/devops-graphql-server:${{ github.sha }}
 
-      - name: Deploy backend to ECS Fargate
+      # ECS DEPLOYMENT WITH AUTOMATIC ROLLBACK
+      - name: Deploy backend with automatic rollback
         if: github.event_name == 'push'
-        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
-        with:
-          task-definition: ${{ steps.task-def.outputs.task-definition }}
-          service: devops-graphql-service
-          cluster: devops-assignment-cluster
-          wait-for-service-stability: true
+        env:
+          PREVIOUS_TASK_DEFINITION: ${{ steps.previous-task.outputs.previous_task_definition }}
+          NEW_TASK_DEFINITION_FILE: ${{ steps.task-def.outputs.task-definition }}
+        run: |
+          set -euo pipefail
+
+          echo "Registering new ECS task definition..."
+
+          NEW_TASK_DEFINITION=$(aws ecs register-task-definition \
+            --cli-input-json "file://$NEW_TASK_DEFINITION_FILE" \
+            --region ap-south-1 \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "New task definition: $NEW_TASK_DEFINITION"
+
+          echo "Starting ECS deployment..."
+
+          if aws ecs update-service \
+            --cluster devops-assignment-cluster \
+            --service devops-graphql-service \
+            --task-definition "$NEW_TASK_DEFINITION" \
+            --region ap-south-1 \
+            && aws ecs wait services-stable \
+              --cluster devops-assignment-cluster \
+              --services devops-graphql-service \
+              --region ap-south-1; then
+
+            echo "SUCCESS: ECS deployment completed."
+
+          else
+
+            echo "ERROR: ECS deployment failed."
+            echo "Starting automatic rollback..."
+
+            if aws ecs update-service \
+              --cluster devops-assignment-cluster \
+              --service devops-graphql-service \
+              --task-definition "$PREVIOUS_TASK_DEFINITION" \
+              --region ap-south-1 \
+              && aws ecs wait services-stable \
+                --cluster devops-assignment-cluster \
+                --services devops-graphql-service \
+                --region ap-south-1; then
+
+              echo "SUCCESS: Previous ECS task definition restored."
+            else
+              echo "CRITICAL: Automatic ECS rollback failed."
+              exit 1
+            fi
+
+            # Keep the GitHub Actions deployment marked as failed.
+            exit 1
+          fi
